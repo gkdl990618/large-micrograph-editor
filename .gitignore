@@ -1,0 +1,17 @@
+# 프로그램을 실행하면 생기는 파일
+cache/
+settings/
+error.log
+__pycache__/
+*.pyc
+
+# 빌드 중간 파일
+dist/
+out/
+launcher/app.ico
+launcher/*.res
+launcher/*.obj
+launcher/*.exe
+
+.DS_Store
+Thumbs.db

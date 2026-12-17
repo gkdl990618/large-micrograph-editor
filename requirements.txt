@@ -1,0 +1,6 @@
+# 프로그램에 필요한 Python 패키지 (Windows 빌드에서 python 폴더 안에 설치됨)
+pyvips==3.2.0
+pyvips-binary==8.18.8
+numpy==2.5.5
+skia-python==144.1
+tkinterdnd2==0.7.0

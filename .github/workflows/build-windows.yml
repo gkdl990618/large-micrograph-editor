@@ -1,0 +1,133 @@
+# 저장소에 파일을 올리면(main 브랜치에 push) Windows용 프로그램(ZIP)을 자동으로 만들고,
+# 점검(app/selftest.py)을 통과하면 GitHub "Releases"에 올립니다.
+# Actions 탭에서 "Run workflow"로 직접 실행할 수도 있어요.
+name: Windows 프로그램 빌드
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "app/**"
+      - "launcher/**"
+      - "requirements.txt"
+      - "RELEASE_NOTES.md"
+      - ".github/workflows/**"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      APP_VERSION: 1.0.${{ github.run_number }}
+      DIST: dist\LargeMicrographEditor
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: x64
+
+      - uses: ilammy/msvc-dev-cmd@v1   # 실행 파일(LargeMicrographEditor.exe)을 만드는 C 컴파일러
+
+      # 설치된 Python을 통째로 복사해 프로그램 폴더 안에 넣음 → 사용자 PC에 Python 설치 필요 없음
+      - name: 휴대용 Python 만들기
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path $env:DIST | Out-Null
+          Copy-Item -Recurse -Path $env:pythonLocation -Destination "$env:DIST\python"
+          $py = "$env:DIST\python\python.exe"
+          & $py -m pip install --no-cache-dir --no-warn-script-location -r requirements.txt
+          if ($LASTEXITCODE) { exit 1 }
+          & $py -m pip list
+          # skia가 쓰는 Visual C++ 런타임: 같은 버전끼리 함께 넣음 (Python에 든 옛 vcruntime과 섞이지 않게)
+          $sys32 = "$env:WINDIR\System32"
+          foreach ($n in @('msvcp140.dll', 'msvcp140_1.dll', 'msvcp140_2.dll', 'msvcp140_atomic_wait.dll',
+                           'msvcp140_codecvt_ids.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'concrt140.dll')) {
+            if (Test-Path "$sys32\$n") { Copy-Item -Force "$sys32\$n" "$env:DIST\python\" }
+          }
+          # 프로그램에 필요 없는 부분 정리
+          & $py -m pip uninstall -y pip setuptools wheel
+          $drop = @('Lib\test', 'Lib\idlelib', 'Lib\ensurepip', 'Lib\lib2to3', 'Lib\tkinter\test',
+                    'Scripts', 'include', 'libs', 'Doc', 'Tools', 'tcl\tix8.4.3', 'NEWS.txt')
+          foreach ($d in $drop) { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "$env:DIST\python\$d" }
+          Get-ChildItem -Recurse -Directory -Filter __pycache__ $env:DIST | Remove-Item -Recurse -Force
+
+      - name: 프로그램 파일 넣기
+        shell: pwsh
+        run: |
+          Copy-Item -Recurse app "$env:DIST\app"
+          [IO.File]::WriteAllText("$PWD\$env:DIST\app\VERSION", "$env:APP_VERSION $(Get-Date -Format yyyy-MM-dd)")
+          Copy-Item launcher\run_debug.bat "$env:DIST\"
+          Copy-Item launcher\README.txt "$env:DIST\"
+          Get-Content "$env:DIST\app\VERSION"
+
+      - name: 실행 파일(LargeMicrographEditor.exe) 만들기
+        shell: pwsh
+        run: |
+          & "$env:DIST\python\python.exe" -c "import sys; sys.path.insert(0, 'app'); from lme.appicon import write_ico; write_ico('launcher/app.ico')"
+          if ($LASTEXITCODE) { exit 1 }
+          Push-Location launcher
+          rc /nologo /fo launcher.res launcher.rc
+          if ($LASTEXITCODE) { exit 1 }
+          cl /nologo /utf-8 /O2 /MT /W3 launcher.c launcher.res /link /SUBSYSTEM:WINDOWS user32.lib "/OUT:..\$env:DIST\LargeMicrographEditor.exe"
+          if ($LASTEXITCODE) { exit 1 }
+          Pop-Location
+          Get-Item "$env:DIST\LargeMicrographEditor.exe"
+
+      - name: 점검 1 - 열기·감지·자르기·저장·레이아웃·화면
+        shell: pwsh
+        run: |
+          & "$env:DIST\python\python.exe" "$env:DIST\app\selftest.py"
+          if ($LASTEXITCODE) { exit 1 }
+
+      - name: 점검 2 - 실행 파일로 프로그램 띄우기
+        shell: pwsh
+        run: |
+          Start-Process -FilePath "$env:DIST\LargeMicrographEditor.exe"
+          Start-Sleep -Seconds 25
+          $w = Get-CimInstance Win32_Process -Filter "Name='pythonw.exe'" | Where-Object { $_.CommandLine -like '*app\main.py*' }
+          $log = "$env:DIST\settings\error.log"
+          if (Test-Path $log) { Write-Host '--- error.log ---'; Get-Content $log }
+          $w | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+          if (-not $w) { Write-Error '프로그램 창이 실행되지 않음'; exit 1 }
+          if ((Test-Path $log) -and (Select-String -Path $log -Pattern 'startup' -Quiet)) { Write-Error '시작 오류'; exit 1 }
+          Write-Host '실행 확인됨'
+
+      - name: ZIP으로 묶기
+        shell: pwsh
+        run: |
+          Start-Sleep -Seconds 2
+          foreach ($d in @('settings', 'cache')) { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "$env:DIST\$d" }
+          Get-ChildItem -Recurse -Directory -Filter __pycache__ $env:DIST | Remove-Item -Recurse -Force
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          Compress-Archive -Path $env:DIST -DestinationPath out\LargeMicrographEditor_Windows_x64.zip -CompressionLevel Optimal
+          Get-Item out\*.zip | Select-Object Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-zip
+          path: out/*
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4   # 업데이트 내용(RELEASE_NOTES.md)을 읽기 위해
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+
+      - name: Releases에 올리기
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: 대용량 현미경 사진 편집기 v1.0.${{ github.run_number }}
+          body_path: RELEASE_NOTES.md   # 업데이트할 때마다 이 파일에 바뀐 내용을 적음
+          files: out/*
+          make_latest: true
