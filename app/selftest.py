@@ -10,6 +10,12 @@ import time
 import shutil
 import tempfile
 
+for _s in (sys.stdout, sys.stderr):      # 빌드 서버 콘솔(cp1252)에서도 한글 출력이 깨지지 않게
+    try:
+        _s.reconfigure(encoding='utf-8', errors='replace')
+    except Exception:
+        pass
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)

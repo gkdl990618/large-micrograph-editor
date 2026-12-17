@@ -81,6 +81,8 @@ jobs:
 
       - name: 점검 1 - 열기·감지·자르기·저장·레이아웃·화면
         shell: pwsh
+        env:
+          PYTHONIOENCODING: utf-8
         run: |
           & "$env:DIST\python\python.exe" "$env:DIST\app\selftest.py"
           if ($LASTEXITCODE) { exit 1 }
